@@ -537,8 +537,11 @@ function compressImage(dec: Decoded): Buffer {
 // ---------------------------------------------------------------- Main
 
 function main(): void {
-  const inputRoot = "/input";
-  const outputRoot = "/output";
+  // The harness hands the directories over in the environment (the
+  // process driver uses temp dirs); the container mounts them at
+  // /input and /output. The paths never change the output bytes.
+  const inputRoot = process.env.MAKEFUN_INPUT_DIR || "/input";
+  const outputRoot = process.env.MAKEFUN_OUTPUT_DIR || "/output";
   const ids = fs
     .readdirSync(inputRoot)
     .filter((d) => fs.statSync(path.join(inputRoot, d)).isDirectory())
