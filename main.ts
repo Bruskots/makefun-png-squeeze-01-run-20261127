@@ -239,6 +239,64 @@ function rowCostBits(filtered: Buffer): number {
   return s;
 }
 
+// Pick the best filter for one row in a single pass: compute all five
+// residuals per byte and accumulate each filter's cost, then the caller
+// writes the winner with one filterRow call. Two passes over the row
+// instead of five.
+function bestFilterForRow(
+  row: Buffer,
+  prev: Buffer,
+  bpp: number,
+  useBits: boolean,
+): number {
+  let c0 = 0;
+  let c1 = 0;
+  let c2 = 0;
+  let c3 = 0;
+  let c4 = 0;
+  const n = row.length;
+  for (let x = 0; x < n; x++) {
+    const a = x >= bpp ? row[x - bpp] : 0;
+    const b = prev[x];
+    const cc = x >= bpp ? prev[x - bpp] : 0;
+    const v = row[x];
+    const r0 = v;
+    const r1 = (v - a) & 0xff;
+    const r2 = (v - b) & 0xff;
+    const r3 = (v - ((a + b) >> 1)) & 0xff;
+    const r4 = (v - paeth(a, b, cc)) & 0xff;
+    if (useBits) {
+      c0 += BIT_COST[r0];
+      c1 += BIT_COST[r1];
+      c2 += BIT_COST[r2];
+      c3 += BIT_COST[r3];
+      c4 += BIT_COST[r4];
+    } else {
+      c0 += r0 < 128 ? r0 : 256 - r0;
+      c1 += r1 < 128 ? r1 : 256 - r1;
+      c2 += r2 < 128 ? r2 : 256 - r2;
+      c3 += r3 < 128 ? r3 : 256 - r3;
+      c4 += r4 < 128 ? r4 : 256 - r4;
+    }
+  }
+  let best = 0;
+  let bestCost = c0;
+  if (c1 < bestCost) {
+    best = 1;
+    bestCost = c1;
+  }
+  if (c2 < bestCost) {
+    best = 2;
+    bestCost = c2;
+  }
+  if (c3 < bestCost) {
+    best = 3;
+    bestCost = c3;
+  }
+  if (c4 < bestCost) best = 4;
+  return best;
+}
+
 // Build a fully filtered image for one plan.
 // plan: 0 = adaptive min-abs, 1 = fixed Paeth, 2 = fixed Sub,
 //       3 = fixed Up, 4 = fixed None, 5 = adaptive min-squared,
@@ -249,30 +307,31 @@ function applyPlan(rows: Buffer[], bpp: number, plan: number): Buffer {
   const out = Buffer.alloc(rows.length * (stride + 1));
   const prev = Buffer.alloc(stride);
   const tmp = Buffer.alloc(stride + 1);
-  const tmp2 = Buffer.alloc(stride + 1);
   let dst = 0;
   for (let r = 0; r < rows.length; r++) {
     const row = rows[r];
-    let chosen: Buffer;
     if (plan === 1 || plan === 2 || plan === 3 || plan === 4) {
       const f = plan === 1 ? 4 : plan === 2 ? 1 : plan === 3 ? 2 : 0;
       filterRow(row, prev, bpp, f, tmp);
-      chosen = tmp;
+    } else if (plan === 0 || plan === 7) {
+      const f = bestFilterForRow(row, prev, bpp, plan === 7);
+      filterRow(row, prev, bpp, f, tmp);
     } else {
-      // Adaptive: try every filter (or a subset), keep the cheapest.
+      // Plans 5 and 6 (kept for reference): try every filter, keep the
+      // cheapest by the plan's cost.
       const filters = plan === 6 ? [0, 1, 4] : [0, 1, 2, 3, 4];
+      const tmp2 = Buffer.alloc(stride + 1);
       let bestCost = Infinity;
       for (const f of filters) {
         filterRow(row, prev, bpp, f, tmp2);
-        const cost = plan === 5 ? rowCostSq(tmp2) : plan === 7 ? rowCostBits(tmp2) : rowCostAbs(tmp2);
+        const cost = plan === 5 ? rowCostSq(tmp2) : rowCostAbs(tmp2);
         if (cost < bestCost) {
           bestCost = cost;
           tmp.set(tmp2);
         }
       }
-      chosen = tmp;
     }
-    chosen.copy(out, dst);
+    tmp.copy(out, dst);
     dst += stride + 1;
     prev.set(row);
   }
