@@ -469,6 +469,18 @@ function compressImage(dec: Decoded): Buffer {
     }
   }
 
+  // Representation choice, from what the practice set shows: the
+  // cheapest representation for each image kind wins by a wide margin,
+  // so losing ones are skipped outright to hold the 60 s budget.
+  //   palette (<=256 colours, not grey) beats RGB/RGBA by 25%+;
+  //   grey beats RGB/RGBA by 23%+ (palette is close, so both stay);
+  //   RGB beats RGBA by 6%+ on opaque non-grey images.
+  // Palette encodings are tried first (all four orders), then grey.
+  if (!tooMany && !allGrey) {
+    // Palette only (see the orderings loop above).
+    return best as Buffer;
+  }
+
   if (allGrey) {
     if (allOpaque) {
       const rows: Buffer[] = [];
@@ -491,6 +503,7 @@ function compressImage(dec: Decoded): Buffer {
       }
       consider(encodePng(width, height, 4, rows, null, null).bytes);
     }
+    return best as Buffer;
   }
 
   if (allOpaque) {
@@ -506,6 +519,7 @@ function compressImage(dec: Decoded): Buffer {
       rows.push(row);
     }
     consider(encodePng(width, height, 2, rows, null, null).bytes);
+    return best as Buffer;
   }
 
   // Full RGBA fallback (always valid).
